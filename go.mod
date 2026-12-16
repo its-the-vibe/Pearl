@@ -3,7 +3,7 @@ module github.com/its-the-vibe/pearl
 go 1.27.5
 
 require (
-	cloud.google.com/go/bigquery v1.86.5
+	cloud.google.com/go/bigquery v1.87.0
 	google.golang.org/api v0.319.0
 	gopkg.in/yaml.v3 v3.0.1
 )
