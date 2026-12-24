@@ -354,24 +354,20 @@ const (
 	svgBarStep       = 50 // horizontal distance between bar centres
 	svgBarHalfWidth  = 8  // half the width of each range bar
 
-	// Commute time window – 7:00 to 10:30.
-	svgMinMinutes   = 7*60 + 0
-	svgMaxMinutes   = 10*60 + 30
-	svgMinutesRange = svgMaxMinutes - svgMinMinutes // 210
-	svgChartHeight  = svgPaddingTop + svgPlotHeight + svgPaddingBottom
+	svgChartHeight = svgPaddingTop + svgPlotHeight + svgPaddingBottom
 )
 
 // commuteMinWindowMinutes and commuteMaxWindowMinutes define the start-time
 // window used to decide whether a journey qualifies as a commute.
 const (
-	commuteMinWindowMinutes = svgMinMinutes
-	commuteMaxWindowMinutes = svgMaxMinutes
+	commuteMinWindowMinutes = 7 * 60
+	commuteMaxWindowMinutes = 10*60 + 30
 )
 
 // minutesToSVGY maps a time (in minutes from midnight) to a Y coordinate in
 // the SVG chart. Earlier times appear at the top (smaller Y).
-func minutesToSVGY(minutes int) int {
-	return svgPaddingTop + (minutes-svgMinMinutes)*svgPlotHeight/svgMinutesRange
+func minutesToSVGY(minutes, minMinutes, maxMinutes int) int {
+	return svgPaddingTop + (minutes-minMinutes)*svgPlotHeight/(maxMinutes-minMinutes)
 }
 
 // ratingToSVGY maps a rating value (1–5) to a Y coordinate in the SVG chart,
@@ -459,6 +455,8 @@ func buildCommuteData(journeys []bq.CommuteJourney, ratings []bq.DailyRating, da
 	}
 
 	var points []CommutePoint
+	var pointTimes []struct{ start, end int }
+	minMinutes, maxMinutes := commuteMinWindowMinutes, commuteMaxWindowMinutes
 	totalMinutes := 0
 	maxDuration := 0
 	minDuration := -1
@@ -512,24 +510,40 @@ func buildCommuteData(journeys []bq.CommuteJourney, ratings []bq.DailyRating, da
 		}
 		totalMinutes += duration
 
-		// SVG bar geometry.
-		idx := len(points)
-		x := svgPaddingLeft + idx*svgBarStep + svgBarStep/2
-		barY := minutesToSVGY(startMins)
-		barHeight := minutesToSVGY(endMins) - barY
+		if len(points) == 0 {
+			minMinutes, maxMinutes = startMins, endMins
+		} else {
+			minMinutes = min(minMinutes, startMins)
+			maxMinutes = max(maxMinutes, endMins)
+		}
+		pointTimes = append(pointTimes, struct{ start, end int }{startMins, endMins})
 
 		points = append(points, CommutePoint{
-			Date:       t.Format("Mon 02 Jan"),
-			ISODate:    t.Format("2006-01-02"),
-			Start:      j.StartTime,
-			End:        j.EndTime,
-			Duration:   durationStr,
-			X:          x,
-			BarX:       x - svgBarHalfWidth,
-			BarY:       barY,
-			BarHeight:  barHeight,
-			BarBottomY: barY + barHeight,
+			Date:     t.Format("Mon 02 Jan"),
+			ISODate:  t.Format("2006-01-02"),
+			Start:    j.StartTime,
+			End:      j.EndTime,
+			Duration: durationStr,
 		})
+	}
+
+	tickMinutes := 30
+	if len(points) > 0 {
+		for _, interval := range []int{1, 2, 5, 10, 15, 30, 60, 120, 180, 360} {
+			tickMinutes = interval
+			if (maxMinutes - minMinutes) <= 7*interval {
+				break
+			}
+		}
+		minMinutes = minMinutes / tickMinutes * tickMinutes
+		maxMinutes = (maxMinutes + tickMinutes - 1) / tickMinutes * tickMinutes
+	}
+
+	for i, times := range pointTimes {
+		points[i].BarY = minutesToSVGY(times.start, minMinutes, maxMinutes)
+		points[i].BarBottomY = minutesToSVGY(times.end, minMinutes, maxMinutes)
+		points[i].BarHeight = max(1, points[i].BarBottomY-points[i].BarY)
+		points[i].BarBottomY = points[i].BarY + points[i].BarHeight
 	}
 
 	avgDuration := "–"
@@ -543,11 +557,11 @@ func buildCommuteData(journeys []bq.CommuteJourney, ratings []bq.DailyRating, da
 		shortestCommute = "–"
 	}
 
-	// Build Y-axis time labels every 30 minutes from 7:00 to 10:30.
+	// Build Y-axis time labels over the plotted time range.
 	var timeLabels []TimeLabel
-	for mins := svgMinMinutes; mins <= svgMaxMinutes; mins += 30 {
+	for mins := minMinutes; mins <= maxMinutes; mins += tickMinutes {
 		timeLabels = append(timeLabels, TimeLabel{
-			Y:     minutesToSVGY(mins),
+			Y:     minutesToSVGY(mins, minMinutes, maxMinutes),
 			Label: fmt.Sprintf("%02d:%02d", mins/60, mins%60),
 		})
 	}

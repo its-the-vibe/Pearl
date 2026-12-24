@@ -293,6 +293,86 @@ func TestBuildCommuteData_SVGGeometry(t *testing.T) {
 	}
 }
 
+func TestBuildCommuteData_AutoScaleTimeAxis(t *testing.T) {
+	tue, wed, _ := commuteWeekDates()
+	tests := []struct {
+		name        string
+		journeys    []bq.CommuteJourney
+		first, last string
+	}{
+		{
+			name: "narrow range",
+			journeys: []bq.CommuteJourney{
+				{Date: tue.Format("2006-01-02"), StartTime: "08:11", EndTime: "08:19"},
+				{Date: wed.Format("2006-01-02"), StartTime: "08:14", EndTime: "08:23"},
+			},
+			first: "08:10", last: "08:24",
+		},
+		{
+			name: "late end and short commute",
+			journeys: []bq.CommuteJourney{
+				{Date: tue.Format("2006-01-02"), StartTime: "07:00", EndTime: "23:59"},
+				{Date: wed.Format("2006-01-02"), StartTime: "08:01", EndTime: "08:02"},
+			},
+			first: "06:00", last: "24:00",
+		},
+		{
+			name: "single minute",
+			journeys: []bq.CommuteJourney{
+				{Date: tue.Format("2006-01-02"), StartTime: "08:00", EndTime: "08:01"},
+			},
+			first: "08:00", last: "08:01",
+		},
+		{name: "empty fallback", first: "07:00", last: "10:30"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := buildCommuteData(tt.journeys, nil, 0)
+			if len(data.TimeLabels) < 2 {
+				t.Fatalf("expected at least two time labels, got %d", len(data.TimeLabels))
+			}
+			first, last := data.TimeLabels[0], data.TimeLabels[len(data.TimeLabels)-1]
+			if first.Label != tt.first || last.Label != tt.last {
+				t.Errorf("time range = %s–%s, want %s–%s", first.Label, last.Label, tt.first, tt.last)
+			}
+			if first.Y != data.ChartTop || last.Y != data.ChartBottom {
+				t.Errorf("axis bounds = %d–%d, want %d–%d", first.Y, last.Y, data.ChartTop, data.ChartBottom)
+			}
+			for _, point := range data.Commutes {
+				if point.BarY < data.ChartTop || point.BarBottomY > data.ChartBottom || point.BarHeight <= 0 {
+					t.Errorf("commute outside plot or invisible: %+v", point)
+				}
+			}
+			if tt.name == "narrow range" && data.Commutes[0].BarY == data.Commutes[1].BarY {
+				t.Error("different start times should have different positions")
+			}
+		})
+	}
+}
+
+func TestBuildCommuteData_AutoScaleAfterFiltering(t *testing.T) {
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+	recent := now.AddDate(0, 0, -(int(now.Weekday())+5)%7)
+	old := recent.AddDate(0, 0, -70)
+	journeys := []bq.CommuteJourney{
+		{Date: recent.Format("2006-01-02"), StartTime: "08:00", EndTime: "09:00"},
+		{Date: old.Format("2006-01-02"), StartTime: "07:00", EndTime: "12:00"},
+		{Date: recent.AddDate(0, 0, -1).Format("2006-01-02"), StartTime: "07:00", EndTime: "20:00"},
+		{Date: recent.Format("2006-01-02"), StartTime: "06:00", EndTime: "23:00"},
+	}
+	recentData := buildCommuteData(journeys, nil, 30)
+	allData := buildCommuteData(journeys, nil, 0)
+	if len(recentData.Commutes) != 1 || len(allData.Commutes) != 2 {
+		t.Fatalf("commute counts after filtering = %d and %d, want 1 and 2", len(recentData.Commutes), len(allData.Commutes))
+	}
+	if recentData.TimeLabels[0].Label != "08:00" || recentData.TimeLabels[len(recentData.TimeLabels)-1].Label != "09:00" {
+		t.Errorf("recent time labels = %+v, want 08:00–09:00", recentData.TimeLabels)
+	}
+	if allData.TimeLabels[0].Label != "07:00" || allData.TimeLabels[len(allData.TimeLabels)-1].Label != "12:00" {
+		t.Errorf("all time labels = %+v, want 07:00–12:00", allData.TimeLabels)
+	}
+}
+
 func TestBuildCommuteData_SkipsInvalidEndTime(t *testing.T) {
 	_, wed, _ := commuteWeekDates()
 
